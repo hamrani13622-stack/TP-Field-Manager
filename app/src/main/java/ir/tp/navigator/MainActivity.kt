@@ -1,23 +1,26 @@
 package ir.tp.navigator
 
 import android.app.AlertDialog
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.widget.*
 import android.text.Editable
 import android.text.TextWatcher
-import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import android.database.sqlite.SQLiteDatabase
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.setPadding
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Overlay
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Color
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : ComponentActivity() {
@@ -42,7 +45,7 @@ class MainActivity : ComponentActivity() {
 
     private val importPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) importFile(uri)
+            uri?.let { importFile(it) }
         }
 
     private val exportPicker =
@@ -51,35 +54,48 @@ class MainActivity : ComponentActivity() {
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             )
         ) { uri ->
-            if (uri != null) exportFile(uri)
+            uri?.let { exportFile(it) }
         }
 
     private val backupPicker =
         registerForActivityResult(
             ActivityResultContracts.CreateDocument("application/octet-stream")
         ) { uri ->
-            if (uri != null) backupDatabase(uri)
+            uri?.let { backupDatabase(it) }
         }
 
     private val restorePicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) restoreDatabase(uri)
+            uri?.let { restoreDatabase(it) }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        Configuration.getInstance().userAgentValue = packageName
+        try {
+            Configuration.getInstance().userAgentValue = packageName
+            db = TpDb(this)
 
-        db = TpDb(this)
+            buildUi()
+            refreshFilters()
 
-        buildUi()
-        refreshFilters()
-        refreshAll()
+            // پس از آماده‌شدن اندازه نقشه، اطلاعات بارگذاری می‌شوند.
+            map.post {
+                if (!isFinishing && !isDestroyed) {
+                    try {
+                        refreshAll()
+                    } catch (e: Exception) {
+                        showError("خطا در بارگذاری اطلاعات", e)
+                    }
+                }
+            }
+
+        } catch (e: Throwable) {
+            showError("خطا در شروع برنامه", e)
+        }
     }
 
     private fun buildUi() {
-
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(248, 249, 251))
@@ -101,21 +117,20 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, 48, 1f)
         )
 
-        val import = button("ورود Excel") {
+        toolbar.addView(button("ورود Excel") {
             importPicker.launch(
                 arrayOf(
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    "application/octet-stream"
+                    "application/octet-stream",
+                    "*/*"
                 )
             )
-        }
+        })
 
-        val export = button("خروجی Excel") {
+        toolbar.addView(button("خروجی Excel") {
             exportPicker.launch("TP_Navigator.xlsx")
-        }
+        })
 
-        toolbar.addView(import)
-        toolbar.addView(export)
         root.addView(toolbar)
 
         val backupBar = LinearLayout(this).apply {
@@ -151,7 +166,6 @@ class MainActivity : ComponentActivity() {
 
         root.addView(backupBar)
 
-        // اصلاح‌شده: استفاده از setSingleLine(true)
         search = EditText(this).apply {
             hint = "جست‌وجوی کد یا نام تجهیز"
             setSingleLine(true)
@@ -199,10 +213,10 @@ class MainActivity : ComponentActivity() {
         root.addView(filters2)
 
         countLabel = TextView(this).apply {
+            text = "تعداد رکوردها: ۰"
             textSize = 13f
             setTextColor(Color.DKGRAY)
             setPadding(8)
-            text = "تعداد رکوردها: ۰"
         }
 
         root.addView(countLabel)
@@ -248,7 +262,6 @@ class MainActivity : ComponentActivity() {
         setContentView(root)
 
         search.addTextChangedListener(object : TextWatcher {
-
             override fun beforeTextChanged(
                 s: CharSequence?,
                 start: Int,
@@ -268,32 +281,27 @@ class MainActivity : ComponentActivity() {
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        citySpinner.onItemSelectedListener =
-            spinnerListener {
-                selectedCity = it
-                refreshAll()
-            }
+        citySpinner.onItemSelectedListener = spinnerListener {
+            selectedCity = it
+            refreshAll()
+        }
 
-        typeSpinner.onItemSelectedListener =
-            spinnerListener {
-                selectedType = it
-                refreshAll()
-            }
+        typeSpinner.onItemSelectedListener = spinnerListener {
+            selectedType = it
+            refreshAll()
+        }
 
-        statusSpinner.onItemSelectedListener =
-            spinnerListener {
-                selectedStatus = it
-                refreshAll()
-            }
+        statusSpinner.onItemSelectedListener = spinnerListener {
+            selectedStatus = it
+            refreshAll()
+        }
 
-        yearSpinner.onItemSelectedListener =
-            spinnerListener {
-                selectedYear = it
-                refreshAll()
-            }
+        yearSpinner.onItemSelectedListener = spinnerListener {
+            selectedYear = it
+            refreshAll()
+        }
 
         map.addMapListener(object : org.osmdroid.events.MapListener {
-
             override fun onScroll(
                 event: org.osmdroid.events.ScrollEvent?
             ): Boolean {
@@ -322,8 +330,7 @@ class MainActivity : ComponentActivity() {
             position: Int,
             id: Long
         ) {
-            (parent?.getItemAtPosition(position) as? String)
-                ?.let(onSelect)
+            (parent?.getItemAtPosition(position) as? String)?.let(onSelect)
         }
     }
 
@@ -333,13 +340,10 @@ class MainActivity : ComponentActivity() {
     ) = Button(this).apply {
         text = label
         textSize = 12f
-        setOnClickListener {
-            action()
-        }
+        setOnClickListener { action() }
     }
 
     private fun refreshFilters() {
-
         val cities = listOf("همه شهرها") + db.cities()
         val types = listOf("همه تجهیزات") + db.types()
         val statuses = listOf("همه وضعیت‌ها") + db.statuses()
@@ -376,100 +380,140 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshAll() {
-        countLabel.text = "تعداد رکوردها: ${db.count()}"
-        refreshList()
-        refreshMap()
+        if (!::db.isInitialized || !::countLabel.isInitialized) return
+
+        try {
+            countLabel.text = "تعداد رکوردها: ${db.count()}"
+            refreshList()
+            refreshMap()
+        } catch (e: Exception) {
+            showError("خطا در تازه‌سازی اطلاعات", e)
+        }
     }
 
     private fun refreshList() {
+        if (!::db.isInitialized || !::list.isInitialized) return
 
         val query = search.text?.toString().orEmpty()
-
         val city = selectedCity
         val type = selectedType
         val status = selectedStatus
         val year = selectedYear
 
         worker.execute {
+            try {
+                val points = db.search(
+                    query,
+                    city,
+                    type,
+                    status,
+                    year,
+                    120
+                )
 
-            val points = db.search(
-                query,
-                city,
-                type,
-                status,
-                year,
-                120
-            )
-
-            runOnUiThread {
-
-                list.removeAllViews()
-
-                points.forEach { p ->
-
-                    val row = TextView(this).apply {
-
-                        text = "${p.code.ifBlank { "بدون کد" }}  |  ${p.name}  |  ${p.city}\n${p.lat}, ${p.lon}"
-
-                        textSize = 13f
-                        setTextColor(Color.DKGRAY)
-                        setPadding(12)
-                        setBackgroundColor(Color.WHITE)
-
-                        setOnClickListener {
-                            showMeasurements(p)
-                        }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || !::list.isInitialized) {
+                        return@runOnUiThread
                     }
 
-                    list.addView(
-                        row,
-                        LinearLayout.LayoutParams(-1, -2).apply {
-                            bottomMargin = 2
-                        }
-                    )
-                }
+                    list.removeAllViews()
 
-                if (points.isEmpty()) {
-                    list.addView(
-                        TextView(this).apply {
-                            text = "رکوردی یافت نشد"
+                    points.forEach { p ->
+                        val row = TextView(this).apply {
+                            text =
+                                "${p.code.ifBlank { "بدون کد" }} | ${p.name} | ${p.city}\n" +
+                                "${p.lat}, ${p.lon}"
+
+                            textSize = 13f
+                            setTextColor(Color.DKGRAY)
                             setPadding(12)
+                            setBackgroundColor(Color.WHITE)
+
+                            setOnClickListener {
+                                showMeasurements(p)
+                            }
                         }
-                    )
+
+                        list.addView(
+                            row,
+                            LinearLayout.LayoutParams(-1, -2).apply {
+                                bottomMargin = 2
+                            }
+                        )
+                    }
+
+                    if (points.isEmpty()) {
+                        list.addView(
+                            TextView(this).apply {
+                                text = "رکوردی یافت نشد"
+                                setPadding(12)
+                            }
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this,
+                            "خطا در جست‌وجو: ${e.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }
     }
 
     private fun refreshMap() {
+        if (!::map.isInitialized || !::mapOverlay.isInitialized) return
+        if (map.width == 0 || map.height == 0) return
 
-        if (!::mapOverlay.isInitialized) return
+        try {
+            val box = map.boundingBox
+            val city = selectedCity
+            val type = selectedType
+            val status = selectedStatus
+            val year = selectedYear
 
-        val box = map.boundingBox
+            worker.execute {
+                try {
+                    val points = db.inBounds(
+                        box.latSouth,
+                        box.latNorth,
+                        box.lonWest,
+                        box.lonEast,
+                        city,
+                        type,
+                        status,
+                        year,
+                        2500
+                    )
 
-        worker.execute {
-
-            val points = db.inBounds(
-                box.latSouth,
-                box.latNorth,
-                box.lonWest,
-                box.lonEast,
-                selectedCity,
-                selectedType,
-                selectedStatus,
-                selectedYear,
-                2500
-            )
-
-            runOnUiThread {
-                mapOverlay.points = points
-                map.invalidate()
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            mapOverlay.points = points
+                            map.invalidate()
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this,
+                                "خطای بارگذاری نقشه: ${e.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
             }
+        } catch (e: Exception) {
+            showError("خطا در نمایش نقشه", e)
         }
     }
 
-    private fun importFile(uri: android.net.Uri) {
-
+    private fun importFile(uri: Uri) {
         Toast.makeText(
             this,
             "ورود فایل آغاز شد؛ لطفاً برنامه را نبندید.",
@@ -477,9 +521,7 @@ class MainActivity : ComponentActivity() {
         ).show()
 
         worker.execute {
-
             try {
-
                 val result = XlsxCodec.import(
                     uri,
                     contentResolver,
@@ -487,6 +529,7 @@ class MainActivity : ComponentActivity() {
                 )
 
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
 
                     refreshFilters()
                     refreshAll()
@@ -502,28 +545,19 @@ class MainActivity : ComponentActivity() {
                         .setPositiveButton("باشه", null)
                         .show()
                 }
-
             } catch (e: Exception) {
-
                 runOnUiThread {
-                    AlertDialog.Builder(this)
-                        .setTitle("خطا در ورود اکسل")
-                        .setMessage(
-                            e.message ?: "فایل قابل پردازش نیست"
-                        )
-                        .setPositiveButton("باشه", null)
-                        .show()
+                    if (!isFinishing && !isDestroyed) {
+                        showError("خطا در ورود اکسل", e)
+                    }
                 }
             }
         }
     }
 
-    private fun exportFile(uri: android.net.Uri) {
-
+    private fun exportFile(uri: Uri) {
         worker.execute {
-
             try {
-
                 XlsxCodec.export(
                     uri,
                     contentResolver,
@@ -531,89 +565,87 @@ class MainActivity : ComponentActivity() {
                 )
 
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "فایل Excel ذخیره شد.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this,
+                            "فایل Excel ذخیره شد.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
-
             } catch (e: Exception) {
-
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "خطا: ${e.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!isFinishing && !isDestroyed) {
+                        showError("خطا در خروجی اکسل", e)
+                    }
                 }
             }
         }
     }
 
     private fun showImportHistory() {
+        try {
+            val logs = db.importLogs()
 
-        val logs = db.importLogs()
-
-        val message =
-            if (logs.isEmpty()) {
+            val message = if (logs.isEmpty()) {
                 "هنوز فایلی وارد نشده است."
             } else {
                 logs.joinToString("\n\n") {
-                    "${it.time}\nکل: ${it.total} | ثبت: ${it.inserted} | تکراری: ${it.duplicates} | نامعتبر: ${it.invalid}"
+                    "${it.time}\n" +
+                    "کل: ${it.total} | ثبت: ${it.inserted} | " +
+                    "تکراری: ${it.duplicates} | نامعتبر: ${it.invalid}"
                 }
             }
 
-        AlertDialog.Builder(this)
-            .setTitle("سوابق ورود فایل Excel")
-            .setMessage(message)
-            .setPositiveButton("بستن", null)
-            .show()
+            AlertDialog.Builder(this)
+                .setTitle("سوابق ورود فایل Excel")
+                .setMessage(message)
+                .setPositiveButton("بستن", null)
+                .show()
+        } catch (e: Exception) {
+            showError("خطا در خواندن سوابق", e)
+        }
     }
 
-    private fun backupDatabase(uri: android.net.Uri) {
-
+    private fun backupDatabase(uri: Uri) {
         worker.execute {
-
             try {
-
                 db.close()
 
                 val source = getDatabasePath("tp_navigator.db")
 
                 contentResolver.openOutputStream(uri)?.use { out ->
-                    source.inputStream().use {
-                        it.copyTo(out)
+                    source.inputStream().use { input ->
+                        input.copyTo(out)
                     }
                 } ?: throw IllegalStateException("فایل مقصد باز نشد")
 
                 db = TpDb(this)
 
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "پشتیبان ذخیره شد.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!isFinishing && !isDestroyed) {
+                        Toast.makeText(
+                            this,
+                            "پشتیبان ذخیره شد.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
-
             } catch (e: Exception) {
-
-                db = TpDb(this)
+                try {
+                    db = TpDb(this)
+                } catch (_: Exception) {}
 
                 runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        "خطا در پشتیبان‌گیری: ${e.message}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!isFinishing && !isDestroyed) {
+                        showError("خطا در پشتیبان‌گیری", e)
+                    }
                 }
             }
         }
     }
 
-    private fun restoreDatabase(uri: android.net.Uri) {
-
+    private fun restoreDatabase(uri: Uri) {
         AlertDialog.Builder(this)
             .setTitle("بازیابی اطلاعات")
             .setMessage(
@@ -623,72 +655,70 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton("بازیابی") { _, _ ->
 
                 worker.execute {
-
                     try {
-
-                        val temp = java.io.File(
-                            cacheDir,
-                            "restore_tp.db"
-                        )
+                        val temp = File(cacheDir, "restore_tp.db")
 
                         contentResolver.openInputStream(uri)?.use { input ->
-                            temp.outputStream().use {
-                                input.copyTo(it)
+                            temp.outputStream().use { output ->
+                                input.copyTo(output)
                             }
                         } ?: throw IllegalStateException(
                             "فایل انتخاب‌شده خوانده نشد"
                         )
 
-                        val check =
-                            android.database.sqlite.SQLiteDatabase.openDatabase(
-                                temp.absolutePath,
-                                null,
-                                android.database.sqlite.SQLiteDatabase.OPEN_READONLY
-                            )
+                        val check = SQLiteDatabase.openDatabase(
+                            temp.absolutePath,
+                            null,
+                            SQLiteDatabase.OPEN_READONLY
+                        )
 
-                        check.rawQuery(
-                            "SELECT COUNT(*) FROM points",
-                            null
-                        ).use {
-                            if (!it.moveToFirst()) {
-                                throw IllegalStateException(
-                                    "فایل پشتیبان معتبر نیست"
-                                )
+                        try {
+                            check.rawQuery(
+                                "SELECT COUNT(*) FROM points",
+                                null
+                            ).use {
+                                if (!it.moveToFirst()) {
+                                    throw IllegalStateException(
+                                        "فایل پشتیبان معتبر نیست"
+                                    )
+                                }
                             }
+                        } finally {
+                            check.close()
                         }
-
-                        check.close()
 
                         db.close()
 
                         val target = getDatabasePath("tp_navigator.db")
-
                         temp.copyTo(target, true)
                         temp.delete()
 
                         db = TpDb(this)
 
-                        runOnUiThread {
-                            refreshFilters()
-                            refreshAll()
+                        // اطمینان از بازشدن دیتابیس بازیابی‌شده
+                        db.count()
 
-                            Toast.makeText(
-                                this,
-                                "بازیابی انجام شد.",
-                                Toast.LENGTH_LONG
-                            ).show()
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                refreshFilters()
+                                refreshAll()
+
+                                Toast.makeText(
+                                    this,
+                                    "بازیابی انجام شد.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
-
                     } catch (e: Exception) {
-
-                        db = TpDb(this)
+                        try {
+                            db = TpDb(this)
+                        } catch (_: Exception) {}
 
                         runOnUiThread {
-                            Toast.makeText(
-                                this,
-                                "بازیابی ناموفق بود: ${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
+                            if (!isFinishing && !isDestroyed) {
+                                showError("بازیابی ناموفق بود", e)
+                            }
                         }
                     }
                 }
@@ -697,101 +727,138 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showMeasurements(p: TpPoint) {
-
-        val fields = listOf(
-
-            EditText(this).apply {
-                hint = "تاریخ اندازه‌گیری (مثلاً 1405/09/26)"
-            },
-
-            EditText(this).apply {
-                hint = "پتانسیل (mV)"
-            },
-
-            EditText(this).apply {
-                hint = "نوع الکترود مرجع (مثلاً Cu/CuSO4)"
-            },
-
-            EditText(this).apply {
-                hint = "توضیحات"
-            }
-        )
-
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(18)
-        }
-
-        fields.forEach {
-            layout.addView(
-                it,
-                LinearLayout.LayoutParams(-1, 48)
+        try {
+            val fields = listOf(
+                EditText(this).apply {
+                    hint = "تاریخ اندازه‌گیری (مثلاً 1405/09/26)"
+                    setSingleLine(true)
+                },
+                EditText(this).apply {
+                    hint = "پتانسیل (mV)"
+                    setSingleLine(true)
+                },
+                EditText(this).apply {
+                    hint = "نوع الکترود مرجع (مثلاً Cu/CuSO4)"
+                    setSingleLine(true)
+                },
+                EditText(this).apply {
+                    hint = "توضیحات"
+                }
             )
+
+            val layout = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(18)
+            }
+
+            fields.forEach {
+                layout.addView(
+                    it,
+                    LinearLayout.LayoutParams(-1, 48)
+                )
+            }
+
+            val history = db.measurements(p.id)
+                .take(5)
+                .joinToString("\n") {
+                    "${it.date}: ${it.potential} mV (${it.electrode})"
+                }
+
+            AlertDialog.Builder(this)
+                .setTitle("اندازه‌گیری حفاظت کاتدی\n${p.code} ${p.name}")
+                .setMessage(
+                    if (history.isBlank()) {
+                        "سابقه‌ای ثبت نشده است."
+                    } else {
+                        "آخرین اندازه‌گیری‌ها:\n$history"
+                    }
+                )
+                .setView(layout)
+                .setNegativeButton("بستن", null)
+                .setPositiveButton("ثبت اندازه‌گیری") { _, _ ->
+
+                    if (
+                        fields[0].text.isNotBlank() &&
+                        fields[1].text.isNotBlank()
+                    ) {
+                        try {
+                            db.addMeasurement(
+                                p.id,
+                                fields[0].text.toString(),
+                                fields[1].text.toString(),
+                                fields[2].text.toString(),
+                                fields[3].text.toString()
+                            )
+
+                            Toast.makeText(
+                                this,
+                                "اندازه‌گیری ثبت شد.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+
+                            refreshFilters()
+                        } catch (e: Exception) {
+                            showError("خطا در ثبت اندازه‌گیری", e)
+                        }
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "تاریخ و پتانسیل الزامی است.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                .show()
+        } catch (e: Exception) {
+            showError("خطا در نمایش اندازه‌گیری", e)
+        }
+    }
+
+    private fun showError(title: String, e: Throwable) {
+        val message = "${e.message ?: e.javaClass.simpleName}\n\n" +
+                e.stackTraceToString()
+
+        if (isFinishing || isDestroyed) return
+
+        val errorText = TextView(this).apply {
+            text = message
+            textSize = 12f
+            setTextColor(Color.RED)
+            setPadding(16)
         }
 
-        val history = db.measurements(p.id)
-            .take(5)
-            .joinToString("\n") {
-                "${it.date}: ${it.potential} mV (${it.electrode})"
-            }
+        val scroll = ScrollView(this).apply {
+            addView(errorText)
+        }
 
         AlertDialog.Builder(this)
-            .setTitle("اندازه‌گیری حفاظت کاتدی\n${p.code} ${p.name}")
-            .setMessage(
-                if (history.isBlank()) {
-                    "سابقه‌ای ثبت نشده است."
-                } else {
-                    "آخرین اندازه‌گیری‌ها:\n$history"
-                }
-            )
-            .setView(layout)
-            .setNegativeButton("بستن", null)
-            .setPositiveButton("ثبت اندازه‌گیری") { _, _ ->
-
-                if (
-                    fields[0].text.isNotBlank() &&
-                    fields[1].text.isNotBlank()
-                ) {
-
-                    db.addMeasurement(
-                        p.id,
-                        fields[0].text.toString(),
-                        fields[1].text.toString(),
-                        fields[2].text.toString(),
-                        fields[3].text.toString()
-                    )
-
-                    Toast.makeText(
-                        this,
-                        "اندازه‌گیری ثبت شد.",
-                        Toast.LENGTH_SHORT
-                    ).show()
-
-                } else {
-
-                    Toast.makeText(
-                        this,
-                        "تاریخ و پتانسیل الزامی است.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton("بستن", null)
             .show()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::map.isInitialized) map.onResume()
+        if (::map.isInitialized) {
+            map.onResume()
+        }
     }
 
     override fun onPause() {
-        if (::map.isInitialized) map.onPause()
+        if (::map.isInitialized) {
+            map.onPause()
+        }
         super.onPause()
     }
 
     override fun onDestroy() {
         worker.shutdown()
-        db.close()
+
+        if (::db.isInitialized) {
+            db.close()
+        }
+
         super.onDestroy()
     }
 
@@ -809,12 +876,11 @@ class MainActivity : ComponentActivity() {
 
         private fun paintFor(type: String): Paint =
             paints.getOrPut(type) {
-
                 val hue = (
                     (type.hashCode().toLong() and 0x7fffffffL) % 360
                 ).toFloat()
 
-                val color = android.graphics.Color.HSVToColor(
+                val color = Color.HSVToColor(
                     floatArrayOf(hue, 0.78f, 0.82f)
                 )
 
@@ -829,13 +895,11 @@ class MainActivity : ComponentActivity() {
             mapView: MapView,
             shadow: Boolean
         ) {
-
             if (shadow) return
 
             val projection = mapView.projection
 
             points.forEach { p ->
-
                 val px = projection.toPixels(
                     GeoPoint(p.lat, p.lon),
                     null
